@@ -1,0 +1,72 @@
+import requests
+import os
+
+DEFAULT_BASE_URL = "https://api.fastship.example/v1"
+
+class FastShipClient:
+
+    def __init__(
+                  self,
+                  base_url : str  = DEFAULT_BASE_URL, 
+                  token : str | None = None,
+                  timeout: tuple[float, float] = (3.05, 10)
+                  ) -> None:
+
+        if token is None:
+            token = os.getenv("FASTSHIP_TOKEN")
+
+        if not token or not token.strip():
+            raise ValueError("FASTSHIP_TOKEN is required")
+
+
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+        self.session = requests.Session()
+
+        self.session.headers.update({
+            "Authorization" : f"Bearer {token}",
+            "Accept" : "application/json",
+            "User-Agent": "courier-client/0.1.0"
+        })
+
+    @classmethod
+    def from_env(cls) -> "FastShipClient":
+        """Create a client using environment variables."""
+
+        base_url = os.getenv(
+            "FASTSHIP_BASE_URL",
+            DEFAULT_BASE_URL,
+            )
+
+        return cls(base_url=base_url)
+
+    def safe_headers(self) -> dict[str, str]:
+
+        headers = dict(self.session.headers)
+
+        if "Authorization" in headers:
+            headers["Authorization"] = "Bearer ********"
+
+        return headers
+
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        ) -> requests.Response:
+        """Send a request using the configured session and timeout."""
+
+        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+
+        return self.session.request(
+            method=method,
+            url=url,
+            timeout=self.timeout,
+        )
+
+    def close(self) -> None:
+        """Release network resources owned by the session."""
+
+        self.session.close()
+
