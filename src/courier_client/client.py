@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
-
+from collections.abc import Callable, Iterator
 import requests
 
 from courier_client.errors import (
@@ -116,6 +116,7 @@ class FastShipClient:
         json: dict[str, str | int] | None = None,
         headers: dict[str, str] | None = None,
         expected_status: int | None = None,
+        params: dict[str, str | int] | None = None,
     ) -> requests.Response:
         """Send an HTTP request and translate failures."""
 
@@ -153,6 +154,7 @@ class FastShipClient:
                     json=json,
                     headers=headers,
                     timeout=self.timeout,
+                    params=params
                 )
 
             except requests.exceptions.Timeout as error:
@@ -557,6 +559,96 @@ class FastShipClient:
             )
 
         return data
+
+
+    
+    def iter_shipments(            #Added the pagination feature, where we access the data in the form of pages rather than entire data in one page
+        self,
+        status: str | None = None,
+        page_size: int = 100,
+    ) -> Iterator[Shipment]:
+        """Retrieve shipments lazily using pagination."""
+
+        # Validate the page size before sending the request
+        if page_size <= 0:
+            raise BadRequest(
+                "page_size must be greater than zero"
+            )
+
+        # Start pagination from the first page
+        page: int | None = 1
+
+        # Continue until the server returns next_page as null
+        while page is not None:
+
+            # Prepare the query parameters
+            params: dict[str, str | int] = {
+                "page": page,
+                "page_size": page_size,
+            }
+
+            # Add the status filter only when it is provided
+            if status is not None:
+                params["status"] = status
+
+            # Retrieve the current page
+            response = self._request(
+                method="GET",
+                endpoint="/shipments",
+                params=params,
+                expected_status=200,
+            )
+
+            # Convert the JSON response into a dictionary
+            data = self._response_data(response)
+
+            # Extract the shipment list
+            items = data.get("items")
+
+            if not isinstance(items, list):
+                raise UnexpectedResponse(
+                    "Expected a list of shipment items"
+                )
+
+            # Retrieve the next page provided by the server
+            if "next_page" not in data:
+                raise UnexpectedResponse(
+                    "Missing next_page in response"
+                )
+
+            next_page = data["next_page"]
+
+            if next_page is not None and (
+                type(next_page) is not int
+                or next_page <= page
+            ):
+                raise UnexpectedResponse(
+                    "Invalid next_page value"
+                )
+
+            # Convert each dictionary into a Shipment object
+            for item in items:
+
+                try:
+                    shipment = Shipment.from_dict(item)
+
+                except (
+                    KeyError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                ) as error:
+
+                    raise UnexpectedResponse(
+                        "Invalid shipment in page response"
+                    ) from error
+
+                # Return one shipment and pause execution
+                yield shipment
+
+            # Move to the next page
+            page = next_page
+
 
     def close(self) -> None:
         """Release network resources owned by the session."""
