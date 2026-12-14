@@ -564,3 +564,117 @@ Through this milestone, we learned how to build a resilient API client using con
 Retries with exponential backoff and jitter prevent temporarily overloaded services from receiving repeated bursts of requests. Idempotency determines which operations can be safely repeated.
 
 All demonstrations and automated tests use mocked HTTP responses without requiring an actual courier API.
+
+
+## M08: Pagination Iterator
+
+### Objective
+
+Implement lazy shipment pagination using Python generators, allowing applications to retrieve and process large collections of shipments without loading the entire dataset into memory.
+
+### Concepts Covered
+
+- HTTP GET query parameters
+- URL encoding
+- Pagination
+- Status-based filtering
+- Python iterators and generators
+- yield and next()
+- Lazy evaluation
+- StopIteration
+- Nested JSON deserialization
+- Pytest generator fixtures
+- Query parameter matching
+- Memory-efficient data processing
+
+### Implementation
+
+- Extended the existing _request() method to support query parameters.
+- Implemented iter_shipments(status=None, page_size=100).
+- Used Python generators to return Shipment objects individually.
+- Followed the next_page value returned by the server.
+- Terminated pagination when next_page became None.
+- Reused Shipment.from_dict() for response deserialization.
+- Added validation for page size, shipment items and pagination metadata.
+- Reused M06 centralized exception handling.
+- Reused M07 automatic retries for temporary failures during pagination.
+- Implemented offline pagination tests using mocked HTTP responses.
+
+### API Endpoint
+
+| Method | Endpoint | Success Status |
+|---|---|---|
+| GET | /shipments?status=&page=&page_size= | 200 |
+
+### Query Parameters
+
+| Parameter | Description | Default |
+|---|---|---|
+| status | Filter shipments by status | None |
+| page | Page number requested from the server | 1 |
+| page_size | Maximum records requested per page | 100 |
+
+### Execution Flow
+
+1. The application calls iter_shipments().
+2. A generator object is created without sending an HTTP request.
+3. Iterating over the generator triggers the first page request.
+4. Query parameters are encoded into the request URL.
+5. The server returns a list of shipments and next_page.
+6. The client converts the JSON response into a Python dictionary.
+7. Each shipment dictionary is converted into a Shipment object.
+8. The generator yields shipments individually.
+9. Once the current page is consumed, the client requests next_page.
+10. Pagination terminates when next_page is None.
+
+### Sample Usage
+
+```python
+for shipment in client.iter_shipments(
+    status="IN_TRANSIT",
+    page_size=2,
+):
+    print(shipment.awb)
+```
+
+### Expected Output
+
+```text
+FS1
+FS2
+FS3
+```
+
+### Run Example
+
+```bash
+export FASTSHIP_TOKEN="demo-token-123"
+export FASTSHIP_BASE_URL="https://api.fastship.example/v1"
+
+python examples/list_shipments.py
+```
+
+### Run Unit Tests
+
+```bash
+python -m pytest tests/test_pagination.py -v
+python -m pytest -v
+```
+
+### Quality Checks
+
+```bash
+python -m ruff check .
+python -m black --check .
+python -m mypy src
+```
+
+### Learning Outcomes
+
+Through this milestone, we learned how to retrieve large datasets through paginated API requests and process records lazily using Python generators. We also understood how query parameters control server-side filtering and pagination, how generator execution pauses and resumes, and how existing retry and error-handling mechanisms can be reused.
+
+### Industry Practice Learned
+
+Lazy pagination allows applications to process large datasets using page-bounded memory, provided the caller does not accumulate all returned objects.
+
+All demonstrations and automated tests use mocked HTTP responses without requiring an actual courier server or database.
