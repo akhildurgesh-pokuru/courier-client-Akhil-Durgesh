@@ -1,10 +1,15 @@
 import requests
 import os
 
-from courier_client.models import Shipment,ShipmentRequest
+from courier_client.errors import (
+    ShipmentNotFound,
+    CancellationNotAllowed,
+    ConflictError,
+)
 
-from courier_client.errors import ShipmentNotFound
+
 from courier_client.models import (
+    Address,
     Shipment,
     ShipmentRequest,
     Tracking,
@@ -137,6 +142,93 @@ class FastShipClient:
 
         # Step 6: Convert dictionary into Tracking object
         return Tracking.from_dict(data)
+
+
+    def _error_message(           #extracting a readeable error message from an http response
+            self,
+            response: requests.Response,
+            default: str,
+    ) -> str:
+        try:
+            data = response.json()
+
+            message = data["error"]["message"]
+
+            if isinstance(message, str):
+                return message
+
+        except (ValueError, KeyError, TypeError):
+            pass
+
+        return default
+        
+
+
+    def update_address(          #update the addres if the courier
+            self,
+            awb : str,
+            address: Address,
+            ) -> Shipment:
+
+        response = self._request(
+            method="PUT",
+            endpoint=f"/shipments/{awb}/address",
+            json=address.to_dict(),
+        )
+
+        if response.status_code == 404:
+            raise ShipmentNotFound(f"AWB {awb} not found")
+
+        if response.status_code == 409:
+            message = self._error_message(
+                response,
+                "Address update is not allowed",
+            )
+            raise ConflictError(message)
+
+        response.raise_for_status()
+
+        if response.status_code != 200:
+            raise ValueError(
+                f"Expected status 200, but got {response.status_code}"
+            )   
+
+        data = response.json()
+
+        return Shipment.from_dict(data)
+
+    def cancel(
+            self,
+            awb : str,
+    ) -> bool:
+
+        response = self._request(
+            method="DELETE",
+            endpoint=f"/shipments/{awb}"
+        )
+
+        if response.status_code == 404:
+            raise ShipmentNotFound(
+                f"AWB {awb} not found"
+            )
+
+        if response.status_code == 409:
+            message = self._error_message(
+                response,
+                "Shipment cancellation is not allowed",
+            )
+
+            raise CancellationNotAllowed(message)
+
+        response.raise_for_status()
+
+        if response.status_code != 204:
+            raise ValueError(
+                f"Expected status code 204, but found {response.status_code}"
+            )
+
+        return True
+
 
         
 

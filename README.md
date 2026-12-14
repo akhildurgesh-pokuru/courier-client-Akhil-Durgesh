@@ -153,3 +153,64 @@ python -m pytest -v
 ```
 
 The FastShip API is fictional. The example and automated tests use mocked HTTP responses without contacting a real server.
+
+## M05: Update and Cancel Shipments
+
+### Objective
+
+Implement delivery address updates using HTTP PUT and shipment cancellation using HTTP DELETE.
+
+### Implementation
+
+- Added an Address dataclass for representing delivery addresses.
+- Implemented address serialization using to_dict().
+- Implemented update_address() using HTTP PUT.
+- Implemented cancel() using HTTP DELETE.
+- Handled HTTP 204 responses without JSON parsing.
+- Added ConflictError and CancellationNotAllowed exceptions.
+- Reused ShipmentNotFound for unknown shipments.
+- Implemented safe extraction of server error messages.
+- Added offline automated tests using responses.
+
+### API Endpoints
+
+| Method | Endpoint | Success |
+|---|---|---|
+| PUT | /shipments/{awb}/address | 200 |
+| DELETE | /shipments/{awb} | 204 |
+
+The workbook does not specify the address schema or successful PUT response body. This implementation assumes line1, city and pincode fields and a Shipment response.
+
+### Run the Examples
+
+```bash
+export FASTSHIP_TOKEN="demo-token-123"
+export FASTSHIP_BASE_URL="https://api.fastship.example/v1"
+
+python examples/update_shipment.py
+python examples/cancel_shipment.py
+```
+
+### Expected Cancellation Output
+
+```text
+Cancellation result: True
+CancellationNotAllowed: Shipment already picked up
+```
+
+### Run Tests
+
+```bash
+python -m pytest tests/test_client.py -v -k "update_address or cancel or address_serialization"
+```
+
+### Quality Checks
+
+```bash
+python -m ruff check .
+python -m black --check .
+python -m mypy src
+python -m pytest -v
+```
+
+The examples use mocked HTTP responses and do not modify any actual courier database.

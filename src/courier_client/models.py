@@ -96,4 +96,18 @@ class Tracking:
 
         return f"{latest.note} at {latest.location}"
 
-    
+
+@dataclass
+class Address:            # Represent shipping delivery address
+    line1 : str
+    city : str
+    pincode : str
+
+    def to_dict(self) -> dict[str,str]:
+        return{
+            "line1": self.line1,
+            "city": self.city,
+            "pincode": self.pincode,
+        }
+
+
