@@ -102,3 +102,54 @@ pytest -v
 ```
 
 FastShip is a fictional API defined by the project workbook. HTTP requests are mocked in automated tests, so no real courier credentials or internet connection are required.
+
+
+## M03: Create a Shipment
+
+### Objective
+
+Implement shipment booking using HTTP POST requests, dataclasses, JSON serialization, response deserialization and idempotency keys.
+
+### Features
+
+- ShipmentRequest and Shipment dataclasses.
+- POST /v1/shipments endpoint integration.
+- Decimal handling for cash on delivery amounts.
+- JSON request serialization.
+- Response deserialization into Python objects.
+- Idempotency-Key header to support safe shipment booking.
+- HTTP 201 status verification.
+- Offline unit tests using responses.
+
+### Run the example
+
+```bash
+export FASTSHIP_TOKEN="demo-token-123"
+export FASTSHIP_BASE_URL="https://api.fastship.example/v1"
+
+python examples/create_shipment.py
+```
+
+### Expected Output
+
+```text
+Shipment booked successfully!
+Shipment(awb='FS123456789', status='CREATED', eta=datetime.date(2026, 11, 26))
+```
+
+### Run Tests
+
+```bash
+python -m pytest tests/test_client.py -v
+```
+
+### Quality Checks
+
+```bash
+python -m ruff check .
+python -m black --check .
+python -m mypy src
+python -m pytest -v
+```
+
+The FastShip API is fictional. The example and automated tests use mocked HTTP responses without contacting a real server.
