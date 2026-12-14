@@ -678,3 +678,171 @@ Through this milestone, we learned how to retrieve large datasets through pagina
 Lazy pagination allows applications to process large datasets using page-bounded memory, provided the caller does not accumulate all returned objects.
 
 All demonstrations and automated tests use mocked HTTP responses without requiring an actual courier server or database.
+
+
+## M09: Command Line Interface and Logging
+
+### Objective
+
+Provide a command-line interface for shipment operations and implement safe HTTP request logging for monitoring and debugging.
+
+### Concepts Covered
+
+- Command Line Interface (CLI)
+- Command-line arguments
+- argparse
+- Positional and optional arguments
+- Subparsers
+- Namespace objects
+- Exit codes
+- Standard output and standard error
+- Python logging
+- Logging levels
+- Request IDs and UUID
+- HTTP request duration measurement
+- Sensitive information protection
+- Console script entry points
+- Pytest capsys, caplog and monkeypatch fixtures
+
+### Implementation
+
+- Created cli.py using Python's argparse module.
+- Implemented track, cancel and list commands.
+- Connected CLI commands to existing FastShipClient methods.
+- Implemented argument validation and automatic help messages.
+- Implemented exit codes for successful execution, courier errors and invalid command usage.
+- Reused M08 lazy pagination for shipment listing.
+- Added request ID generation using UUID4.
+- Added X-Request-ID headers to outgoing requests.
+- Preserved request IDs across retry attempts.
+- Implemented request duration measurement using time.perf_counter().
+- Logged HTTP method, path, status, duration, request ID and attempt number.
+- Avoided logging authentication headers and full phone numbers.
+- Registered the courier console script in pyproject.toml.
+- Added offline CLI demonstrations and automated tests.
+
+### CLI Commands
+
+| Command | Description |
+|---|---|
+| courier track AWB | Retrieve shipment tracking information |
+| courier cancel AWB | Cancel an existing shipment |
+| courier list | Retrieve all shipments |
+| courier list --status IN_TRANSIT | Retrieve shipments matching the given status |
+| courier list --page-size 20 | Retrieve shipments using a custom page size |
+| courier --help | Display available CLI commands |
+
+### Exit Codes
+
+| Exit Code | Description |
+|---|---|
+| 0 | Successful execution |
+| 1 | Courier operation or configuration failure |
+| 2 | Invalid command usage |
+
+### Request Logging
+
+Each HTTP request attempt records the following information:
+
+- HTTP method
+- Request path
+- HTTP status or network failure category
+- Request duration in milliseconds
+- Unique request ID
+- Retry attempt number
+
+Authentication headers and request bodies are not written to request logs.
+
+### Installation
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+### Configure Environment Variables
+
+```bash
+export FASTSHIP_TOKEN="demo-token"
+export FASTSHIP_BASE_URL="https://api.fastship.example/v1"
+```
+
+### Available Commands
+
+```bash
+courier --help
+
+courier track FS123456789
+
+courier cancel FS123456789
+
+courier list --status IN_TRANSIT
+
+courier list --status IN_TRANSIT --page-size 2
+```
+
+Successful execution of shipment commands requires a reachable API. The default FastShip URL is fictional and is used for mocked demonstrations.
+
+### Run the Mocked CLI Demonstration
+
+```bash
+python examples/cli_demo.py
+```
+
+### Sample Tracking Output
+
+```text
+FS123456789 IN_TRANSIT Arrived at Bengaluru Hub (2026-11-22 18:10 UTC)
+```
+
+### Sample Error Output
+
+```text
+Error: AWB FS000000000 not found
+```
+
+### Sample Log
+
+```text
+INFO method=GET path=/shipments/FS123456789 status=200 duration_ms=125.40 request_id=4c162e4c-3f56-44c8-bc1a-1e4b362b3abc attempt=1
+```
+
+Request IDs and measured durations vary between executions.
+
+### Files Modified
+
+| File | Description |
+|---|---|
+| src/courier_client/cli.py | Command-line interface |
+| src/courier_client/client.py | Request logging and request IDs |
+| pyproject.toml | Courier console script registration |
+| examples/cli_demo.py | Offline CLI demonstration |
+| tests/test_cli.py | CLI tests |
+| tests/test_client.py | Request logging and sensitive-data tests |
+
+### Run Unit Tests
+
+```bash
+python -m pytest tests/test_cli.py -v
+
+python -m pytest tests/test_client.py -v -k "logging or logs_hide or request_id_preserved"
+
+python -m pytest -v
+```
+
+### Quality Checks
+
+```bash
+python -m ruff check .
+python -m black --check .
+python -m mypy src
+```
+
+### Learning Outcomes
+
+Through this milestone, we learned how to expose a reusable Python client library through a command-line interface, process terminal arguments, validate user input, handle exit codes and record diagnostic information safely. We also understood how request IDs connect related HTTP attempts and how logging helps identify failures without exposing sensitive credentials.
+
+### Industry Practice Learned
+
+Operations teams benefit from simple command-line tools that provide meaningful output, predictable exit codes and safe diagnostic logs for troubleshooting.
+
+All automated tests and offline CLI demonstrations use mocked HTTP responses.

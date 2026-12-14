@@ -3,12 +3,15 @@ import logging
 import math
 import os
 import time
+import re
+from uuid import uuid4
+from urllib.parse import urlsplit
 
-from collections.abc import Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 from collections.abc import Callable, Iterator
+
 import requests
 
 from courier_client.errors import (
@@ -124,12 +127,18 @@ class FastShipClient:
 
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
+        # M09: Generate one request ID for the logical request
+        request_id = str(uuid4())
+
         # M07: Combine session headers and request-specific headers
         effective_headers = requests.structures.CaseInsensitiveDict(
             self.session.headers
         )
 
         effective_headers.update(headers or {})
+
+        # M09: Add request ID to outgoing request headers
+        effective_headers["X-Request-ID"] = request_id
 
         # M07: Check whether the HTTP method allows retries
         method_allows_retry = self.retry_policy.can_retry_method(
@@ -147,23 +156,28 @@ class FastShipClient:
                 and attempt < max_attempts
             )
 
+            # M09: Record the starting time of this attempt
+            started_at = time.perf_counter()
+
             try:
                 response = self.session.request(
                     method=method,
                     url=url,
                     json=json,
-                    headers=headers,
+                    headers=dict(effective_headers),
                     timeout=self.timeout,
-                    params=params
+                    params=params,
                 )
 
             except requests.exceptions.Timeout as error:
 
-                logger.info(
-                    "attempt %d %s %s -> Timeout",
-                    attempt,
-                    method,
-                    endpoint,
+                self._log_request(
+                    method=method,
+                    endpoint=endpoint,
+                    status="Timeout",
+                    started_at=started_at,
+                    request_id=request_id,
+                    attempt=attempt,
                 )
 
                 if can_retry:
@@ -176,11 +190,13 @@ class FastShipClient:
 
             except requests.exceptions.ConnectionError as error:
 
-                logger.info(
-                    "attempt %d %s %s -> ConnectionError",
-                    attempt,
-                    method,
-                    endpoint,
+                self._log_request(
+                    method=method,
+                    endpoint=endpoint,
+                    status="ConnectionError",
+                    started_at=started_at,
+                    request_id=request_id,
+                    attempt=attempt,
                 )
 
                 if can_retry:
@@ -193,17 +209,27 @@ class FastShipClient:
 
             except requests.exceptions.RequestException as error:
 
+                self._log_request(
+                    method=method,
+                    endpoint=endpoint,
+                    status="RequestException",
+                    started_at=started_at,
+                    request_id=request_id,
+                    attempt=attempt,
+                )
+
                 raise UpstreamUnavailable(
                     "Courier HTTP request failed"
                 ) from error
 
             # M07: Display the current request attempt
-            logger.info(
-                "attempt %d %s %s -> %d",
-                attempt,
-                method,
-                endpoint,
-                response.status_code,
+            self._log_request(
+                method=method,
+                endpoint=endpoint,
+                status=response.status_code,
+                started_at=started_at,
+                request_id=request_id,
+                attempt=attempt,
             )
 
             # M07: Retry eligible HTTP failures
@@ -560,8 +586,6 @@ class FastShipClient:
 
         return data
 
-
-    
     def iter_shipments(            #Added the pagination feature, where we access the data in the form of pages rather than entire data in one page
         self,
         status: str | None = None,
@@ -649,6 +673,55 @@ class FastShipClient:
             # Move to the next page
             page = next_page
 
+    def _safe_log_path(
+        self,
+        endpoint: str,
+    ) -> str:
+        """Prepare a request path for safe logging."""
+
+        path = urlsplit(endpoint).path
+
+        token = self.session.headers.get(
+            "Authorization",
+            "",
+        ).removeprefix("Bearer ")
+
+        if token:
+            path = path.replace(token, "********")
+
+        path = re.sub(
+            r"(?<!\d)\d{10,}(?!\d)",
+            "********",
+            path,
+        )
+
+        return path
+
+    def _log_request(
+        self,
+        method: str,
+        endpoint: str,
+        status: int | str,
+        started_at: float,
+        request_id: str,
+        attempt: int,
+    ) -> None:
+        """Log safe diagnostic information for an HTTP attempt."""
+
+        duration_ms = (
+            time.perf_counter() - started_at
+        ) * 1000
+
+        logger.info(
+            "method=%s path=%s status=%s "
+            "duration_ms=%.2f request_id=%s attempt=%d",
+            method,
+            self._safe_log_path(endpoint),
+            status,
+            duration_ms,
+            request_id,
+            attempt,
+        )
 
     def close(self) -> None:
         """Release network resources owned by the session."""
