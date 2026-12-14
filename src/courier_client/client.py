@@ -1,12 +1,21 @@
 import requests
 import os
+from typing import Any
 
 from courier_client.errors import (
-    ShipmentNotFound,
+    AuthenticationError,
+    BadRequest,
     CancellationNotAllowed,
     ConflictError,
+    CourierError,
+    RateLimited,
+    ServerError,
+    ShipmentNotFound,
+    UnexpectedResponse,
+    UpstreamTimeout,
+    UpstreamUnavailable,
+    ValidationFailed,
 )
-
 
 from courier_client.models import (
     Address,
@@ -64,24 +73,62 @@ class FastShipClient:
 
         return headers
 
+    
     def _request(
         self,
         method: str,
         endpoint: str,
-        json: dict[str,str|int] | None = None,
+        json: dict[str, str | int] | None = None,
         headers: dict[str, str] | None = None,
-        ) -> requests.Response:
-        """Send a request using the configured session"""
+        expected_status: int | None = None,
+    ) -> requests.Response:
+        """Send an HTTP request and translate failures."""
 
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
-        return self.session.request(
+        try:
+            response = self.session.request(
+                method=method,
+                url=url,
+                json=json,
+                headers=headers,
+                timeout=self.timeout,
+            )
+
+        except requests.exceptions.Timeout as error:
+            raise UpstreamTimeout(
+                "Courier request timed out"
+            ) from error
+
+        except requests.exceptions.ConnectionError as error:
+            raise UpstreamUnavailable(
+                "Unable to connect to the courier server"
+            ) from error
+
+        except requests.exceptions.RequestException as error:
+            raise UpstreamUnavailable(
+                "Courier HTTP request failed"
+            ) from error
+
+        # Centralized HTTP error handling
+        self._raise_for_error(
+            response=response,
             method=method,
-            url=url,
-            json=json,
-            headers=headers,
-            timeout=self.timeout,
+            endpoint=endpoint,
         )
+
+        # Validate the expected successful status
+        if (
+            expected_status is not None
+            and response.status_code != expected_status
+        ):
+            raise UnexpectedResponse(
+                f"Expected status {expected_status}, "
+                f"got {response.status_code}"
+            )
+
+        return response
+
 
     def create_shipment(      #Book a shipment throught the FastShip API
             self,
@@ -98,18 +145,17 @@ class FastShipClient:
             headers={
                 "Idempotency-Key": idempotency_key,
             },
+            expected_status=201,
         )
 
-        response.raise_for_status()
+        data = self._response_data(response)
 
-        if response.status_code != 201:
-            raise ValueError(
-                f"Expected status 201, got {response.status_code}"
-            )
-
-        data = response.json()
-
-        return Shipment.from_dict(data)
+        try:
+            return Shipment.from_dict(data)
+        except (KeyError, ValueError, TypeError) as error:
+            raise UnexpectedResponse(
+                "Invalid Shipment Response"
+            )from error
 
 
     
@@ -120,47 +166,41 @@ class FastShipClient:
         response = self._request(
             method="GET",
             endpoint=f"/shipments/{awb}",
+            expected_status=200
         )
 
-        # Step 2: Handle an unknown shipment
-        if response.status_code == 404:
-            raise ShipmentNotFound(
-                f"AWB {awb} not found"
-            )
+        data = self._response_data(response)
 
-        # Step 3: Handle other HTTP errors
-        response.raise_for_status()
+        try:
+            return Tracking.from_dict(data)
 
-        # Step 4: Verify expected success status
-        if response.status_code != 200:
-            raise ValueError(
-                f"Expected status 200, got {response.status_code}"
-            )
-
-        # Step 5: Deserialize the JSON response
-        data = response.json()
-
-        # Step 6: Convert dictionary into Tracking object
-        return Tracking.from_dict(data)
+        except (KeyError, ValueError, TypeError, AttributeError) as error:
+            raise UnexpectedResponse(
+                "Invalid tracking Response"
+            )from error
 
 
-    def _error_message(           #extracting a readeable error message from an http response
-            self,
-            response: requests.Response,
-            default: str,
-    ) -> str:
+    def _extract_error(
+        self,
+        response: requests.Response,
+    ) -> dict[str, Any]:
+        """Safely extract structured server error details."""
+
         try:
             data = response.json()
 
-            message = data["error"]["message"]
+        except ValueError:
+            return {}
 
-            if isinstance(message, str):
-                return message
+        if not isinstance(data, dict):
+            return {}
 
-        except (ValueError, KeyError, TypeError):
-            pass
+        error = data.get("error", {})
 
-        return default
+        if not isinstance(error, dict):
+            return {}
+
+        return error
         
 
 
@@ -174,60 +214,171 @@ class FastShipClient:
             method="PUT",
             endpoint=f"/shipments/{awb}/address",
             json=address.to_dict(),
+            expected_status=200,
         )
 
-        if response.status_code == 404:
-            raise ShipmentNotFound(f"AWB {awb} not found")
+        data = self._response_data(response)
 
-        if response.status_code == 409:
-            message = self._error_message(
-                response,
-                "Address update is not allowed",
-            )
-            raise ConflictError(message)
-
-        response.raise_for_status()
-
-        if response.status_code != 200:
-            raise ValueError(
-                f"Expected status 200, but got {response.status_code}"
-            )   
-
-        data = response.json()
-
-        return Shipment.from_dict(data)
+        try:
+            return Shipment.from_dict(data)
+        except(KeyError, ValueError, TypeError) as error:
+            raise UnexpectedResponse(
+                "Invalid Shipment Response"
+            )from error
 
     def cancel(
             self,
             awb : str,
     ) -> bool:
 
-        response = self._request(
+        self._request(
             method="DELETE",
-            endpoint=f"/shipments/{awb}"
+            endpoint=f"/shipments/{awb}",
+            expected_status=204,
         )
 
-        if response.status_code == 404:
-            raise ShipmentNotFound(
-                f"AWB {awb} not found"
-            )
-
-        if response.status_code == 409:
-            message = self._error_message(
-                response,
-                "Shipment cancellation is not allowed",
-            )
-
-            raise CancellationNotAllowed(message)
-
-        response.raise_for_status()
-
-        if response.status_code != 204:
-            raise ValueError(
-                f"Expected status code 204, but found {response.status_code}"
-            )
-
         return True
+
+
+      #until now most of our response information came from the JSON body.
+      #  But the retry delay comes from an HTTP response header. 
+      # normally the returned value is string, so we convert it to integer
+
+    def _parse_retry_after(
+        self,
+        response: requests.Response,
+    ) -> int | None:
+        """Extract a retry delay in seconds."""
+
+        value = response.headers.get("Retry-After")
+
+        if value is None:
+            return None
+
+        try:
+            seconds = int(value)
+
+            return max(0, seconds)
+
+        except ValueError:
+            return None
+
+
+    
+    def _raise_for_error(            #this function is used to receive response and check weather it is success or failure
+        self,
+        response: requests.Response,
+        method: str,
+        endpoint: str,
+    ) -> None:
+        """Translate HTTP failures into courier exceptions."""
+
+        status = response.status_code
+
+        # Successful response
+        if 200 <= status < 300:
+            return
+
+        # Safely extract error information
+        error = self._extract_error(response)
+
+        code = error.get("code", "")
+
+        raw_message = error.get("message")
+
+        if isinstance(raw_message, str) and raw_message:
+            message = raw_message
+        else:
+            message = f"HTTP {status}: {response.reason or 'Request failed'}"
+
+        # 400: Invalid request
+        if status == 400:
+            raise BadRequest(message)
+
+        # 401 or 403: Authentication/authorization
+        if status in (401, 403):
+            raise AuthenticationError(message)
+
+        # 404: Shipment not found
+        if status == 404:
+            parts = endpoint.strip("/").split("/")
+
+            if len(parts) >= 2 and parts[0] == "shipments":
+                raise ShipmentNotFound(
+                    f"AWB {parts[1]} not found"
+                )
+
+            raise ShipmentNotFound(message)
+
+        # 409: Conflict
+        if status == 409:
+            if method.upper() == "DELETE" and code == "ALREADY_PICKED_UP":
+                raise CancellationNotAllowed(message)
+
+            if method.upper() == "DELETE" and not code:
+                fallback = (
+                    "Shipment cancellation is not allowed"
+                    if not raw_message
+                    else message
+                )
+                raise CancellationNotAllowed(fallback)
+
+            raise ConflictError(message)
+
+        # 422: Validation failure
+        if status == 422:
+            fields = error.get("fields", {})
+
+            field_errors: dict[str, str] = {}
+
+            if isinstance(fields, dict):
+                for field, detail in fields.items():
+                    if isinstance(field, str) and isinstance(detail, str):
+                        field_errors[field] = detail
+
+            raise ValidationFailed(
+                message,
+                field_errors=field_errors,
+            )
+
+        # 429: Rate limiting
+        if status == 429:
+            retry_after = self._parse_retry_after(response)
+
+            raise RateLimited(
+                message,
+                retry_after=retry_after,
+            )
+
+        # 5xx: Server-side failures
+        if 500 <= status < 600:
+            raise ServerError(message)
+
+        # Other unsuccessful responses
+        raise CourierError(message)
+
+
+
+    def _response_data(
+        self,
+        response: requests.Response,
+    ) -> dict[str, Any]:
+        """Parse a successful JSON response safely."""
+
+        try:
+            data = response.json()
+
+        except ValueError as error:
+            raise UnexpectedResponse(
+                "Server returned invalid JSON"
+            ) from error
+
+        if not isinstance(data, dict):
+            raise UnexpectedResponse(
+                "Expected a JSON object"
+            )
+
+        return data
 
 
         
