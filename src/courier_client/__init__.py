@@ -26,6 +26,8 @@ from courier_client.models import (
     TrackingEvent,
 )
 
+from courier_client.retry import RetryPolicy
+
 __all__ = [
     "FastShipClient",
     "Address",
@@ -45,4 +47,5 @@ __all__ = [
     "UpstreamTimeout",
     "UpstreamUnavailable",
     "UnexpectedResponse",
+    "RetryPolicy",
 ]

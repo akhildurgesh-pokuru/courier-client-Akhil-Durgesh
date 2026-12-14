@@ -1,6 +1,15 @@
-import requests
+
+import logging
+import math
 import os
+import time
+
+from collections.abc import Callable
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
+
+import requests
 
 from courier_client.errors import (
     AuthenticationError,
@@ -24,16 +33,24 @@ from courier_client.models import (
     Tracking,
 )
 
+from courier_client.retry import RetryPolicy
+
+
 DEFAULT_BASE_URL = "https://api.fastship.example/v1"
+
+logger = logging.getLogger(__name__)
+
 
 class FastShipClient:
 
     def __init__(
-                  self,
-                  base_url : str  = DEFAULT_BASE_URL, 
-                  token : str | None = None,
-                  timeout: tuple[float, float] = (3.05, 10)
-                  ) -> None:
+        self,
+        base_url: str = DEFAULT_BASE_URL,
+        token: str | None = None,
+        timeout: tuple[float, float] = (3.05, 10),
+        retry_policy: RetryPolicy | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
 
         if token is None:
             token = os.getenv("FASTSHIP_TOKEN")
@@ -41,28 +58,47 @@ class FastShipClient:
         if not token or not token.strip():
             raise ValueError("FASTSHIP_TOKEN is required")
 
-
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-        self.session = requests.Session()      # This session helps reuse network connections and common configurations.
+        # M07: Configure the retry policy
+        self.retry_policy = (
+            retry_policy
+            if retry_policy is not None
+            else RetryPolicy()
+        )
 
-        self.session.headers.update({
-            "Authorization" : f"Bearer {token}",
-            "Accept" : "application/json",
-            "User-Agent": "courier-client/0.1.0"
-        })
+        # M07: Inject the sleep function for testing
+        self._sleep = sleep
+
+        self.session = requests.Session()  # This session helps reuse network connections and common configurations.
+
+        self.session.headers.update(
+            {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+                "User-Agent": "courier-client/0.1.0",
+            }
+        )
 
     @classmethod
-    def from_env(cls) -> "FastShipClient":           #This is used to create authenticated client , this class retrieves the base url and calls the constructor
+    def from_env(  #This is used to create authenticated client , this class retrieves the base url and calls the constructor
+        cls,
+        retry_policy: RetryPolicy | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> "FastShipClient":
         """Create a client using environment variables."""
 
         base_url = os.getenv(
             "FASTSHIP_BASE_URL",
             DEFAULT_BASE_URL,
-            )
+        )
 
-        return cls(base_url=base_url)
+        return cls(
+            base_url=base_url,
+            retry_policy=retry_policy,
+            sleep=sleep,
+        )
 
     def safe_headers(self) -> dict[str, str]:
 
@@ -73,7 +109,6 @@ class FastShipClient:
 
         return headers
 
-    
     def _request(
         self,
         method: str,
@@ -84,64 +119,169 @@ class FastShipClient:
     ) -> requests.Response:
         """Send an HTTP request and translate failures."""
 
+        method = method.upper()
+
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
-        try:
-            response = self.session.request(
-                method=method,
-                url=url,
-                json=json,
-                headers=headers,
-                timeout=self.timeout,
-            )
-
-        except requests.exceptions.Timeout as error:
-            raise UpstreamTimeout(
-                "Courier request timed out"
-            ) from error
-
-        except requests.exceptions.ConnectionError as error:
-            raise UpstreamUnavailable(
-                "Unable to connect to the courier server"
-            ) from error
-
-        except requests.exceptions.RequestException as error:
-            raise UpstreamUnavailable(
-                "Courier HTTP request failed"
-            ) from error
-
-        # Centralized HTTP error handling
-        self._raise_for_error(
-            response=response,
-            method=method,
-            endpoint=endpoint,
+        # M07: Combine session headers and request-specific headers
+        effective_headers = requests.structures.CaseInsensitiveDict(
+            self.session.headers
         )
 
-        # Validate the expected successful status
-        if (
-            expected_status is not None
-            and response.status_code != expected_status
-        ):
-            raise UnexpectedResponse(
-                f"Expected status {expected_status}, "
-                f"got {response.status_code}"
+        effective_headers.update(headers or {})
+
+        # M07: Check whether the HTTP method allows retries
+        method_allows_retry = self.retry_policy.can_retry_method(
+            method,
+            dict(effective_headers),
+        )
+
+        max_attempts = self.retry_policy.max_attempts
+
+        # M07: Execute the request with a maximum of three attempts
+        for attempt in range(1, max_attempts + 1):
+
+            can_retry = (
+                method_allows_retry
+                and attempt < max_attempts
             )
 
-        return response
+            try:
+                response = self.session.request(
+                    method=method,
+                    url=url,
+                    json=json,
+                    headers=headers,
+                    timeout=self.timeout,
+                )
 
+            except requests.exceptions.Timeout as error:
 
-    def create_shipment(      #Book a shipment throught the FastShip API
-            self,
-            request: ShipmentRequest,
-            idempotency_key: str,
+                logger.info(
+                    "attempt %d %s %s -> Timeout",
+                    attempt,
+                    method,
+                    endpoint,
+                )
+
+                if can_retry:
+                    self._wait_before_retry(attempt)
+                    continue
+
+                raise UpstreamTimeout(
+                    "Courier request timed out"
+                ) from error
+
+            except requests.exceptions.ConnectionError as error:
+
+                logger.info(
+                    "attempt %d %s %s -> ConnectionError",
+                    attempt,
+                    method,
+                    endpoint,
+                )
+
+                if can_retry:
+                    self._wait_before_retry(attempt)
+                    continue
+
+                raise UpstreamUnavailable(
+                    "Unable to connect to the courier server"
+                ) from error
+
+            except requests.exceptions.RequestException as error:
+
+                raise UpstreamUnavailable(
+                    "Courier HTTP request failed"
+                ) from error
+
+            # M07: Display the current request attempt
+            logger.info(
+                "attempt %d %s %s -> %d",
+                attempt,
+                method,
+                endpoint,
+                response.status_code,
+            )
+
+            # M07: Retry eligible HTTP failures
+            if (
+                can_retry
+                and self.retry_policy.is_retryable_status(
+                    response.status_code
+                )
+            ):
+
+                retry_after = self._parse_retry_after(
+                    response
+                )
+
+                response.close()
+
+                self._wait_before_retry(
+                    attempt=attempt,
+                    retry_after=retry_after,
+                )
+
+                continue
+
+            # Centralized HTTP error handling
+            self._raise_for_error(
+                response=response,
+                method=method,
+                endpoint=endpoint,
+            )
+
+            # Validate the expected successful status
+            if (
+                expected_status is not None
+                and response.status_code != expected_status
+            ):
+                raise UnexpectedResponse(
+                    f"Expected status {expected_status}, "
+                    f"got {response.status_code}"
+                )
+
+            return response
+
+        raise UnexpectedResponse(
+            "Request attempts exhausted unexpectedly"
+        )
+
+    def _wait_before_retry(
+        self,
+        attempt: int,
+        retry_after: int | None = None,
+    ) -> None:
+        """Calculate and apply the delay before retrying."""
+
+        # M07: Calculate exponential backoff with jitter
+        delay = self.retry_policy.calculate_delay(
+            attempt=attempt,
+            retry_after=retry_after,
+        )
+
+        logger.info(
+            "waiting %.2fs before retry",
+            delay,
+        )
+
+        # Execute the injected sleep function
+        self._sleep(delay)
+
+    def create_shipment(  #Book a shipment throught the FastShip API
+        self,
+        request: ShipmentRequest,
+        idempotency_key: str,
     ) -> Shipment:
+
         if not idempotency_key.strip():
-            raise ValueError("Idempotency key is Required")
+            raise BadRequest("Idempotency key is required")
 
         response = self._request(
-            method = "Post",
-            endpoint= "/shipments",
-            json = request.to_dict(),
+            method="POST",
+            endpoint="/shipments",
+            json=request.to_dict(),
             headers={
                 "Idempotency-Key": idempotency_key,
             },
@@ -152,13 +292,12 @@ class FastShipClient:
 
         try:
             return Shipment.from_dict(data)
+
         except (KeyError, ValueError, TypeError) as error:
             raise UnexpectedResponse(
-                "Invalid Shipment Response"
-            )from error
+                "Invalid shipment response"
+            ) from error
 
-
-    
     def track(self, awb: str) -> Tracking:
         """Retrieve tracking information for a shipment."""
 
@@ -166,7 +305,7 @@ class FastShipClient:
         response = self._request(
             method="GET",
             endpoint=f"/shipments/{awb}",
-            expected_status=200
+            expected_status=200,
         )
 
         data = self._response_data(response)
@@ -174,11 +313,15 @@ class FastShipClient:
         try:
             return Tracking.from_dict(data)
 
-        except (KeyError, ValueError, TypeError, AttributeError) as error:
+        except (
+            KeyError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as error:
             raise UnexpectedResponse(
-                "Invalid tracking Response"
-            )from error
-
+                "Invalid tracking response"
+            ) from error
 
     def _extract_error(
         self,
@@ -201,14 +344,12 @@ class FastShipClient:
             return {}
 
         return error
-        
 
-
-    def update_address(          #update the addres if the courier
-            self,
-            awb : str,
-            address: Address,
-            ) -> Shipment:
+    def update_address(  #update the addres if the courier
+        self,
+        awb: str,
+        address: Address,
+    ) -> Shipment:
 
         response = self._request(
             method="PUT",
@@ -221,14 +362,15 @@ class FastShipClient:
 
         try:
             return Shipment.from_dict(data)
-        except(KeyError, ValueError, TypeError) as error:
+
+        except (KeyError, ValueError, TypeError) as error:
             raise UnexpectedResponse(
-                "Invalid Shipment Response"
-            )from error
+                "Invalid shipment response"
+            ) from error
 
     def cancel(
-            self,
-            awb : str,
+        self,
+        awb: str,
     ) -> bool:
 
         self._request(
@@ -239,10 +381,9 @@ class FastShipClient:
 
         return True
 
-
-      #until now most of our response information came from the JSON body.
-      #  But the retry delay comes from an HTTP response header. 
-      # normally the returned value is string, so we convert it to integer
+    #until now most of our response information came from the JSON body.
+    #  But the retry delay comes from an HTTP response header.
+    # normally the returned value is string, so we convert it to integer
 
     def _parse_retry_after(
         self,
@@ -255,17 +396,39 @@ class FastShipClient:
         if value is None:
             return None
 
+        # Handle Retry-After expressed in seconds
         try:
             seconds = int(value)
 
             return max(0, seconds)
 
         except ValueError:
+            pass
+
+        # M07: Handle Retry-After expressed as an HTTP date
+        try:
+            retry_time = parsedate_to_datetime(value)
+
+            if retry_time.tzinfo is None:
+                retry_time = retry_time.replace(
+                    tzinfo=timezone.utc
+                )
+
+            now = datetime.now(timezone.utc)
+
+            seconds_remaining = (
+                retry_time - now
+            ).total_seconds()
+
+            return max(
+                0,
+                math.ceil(seconds_remaining),
+            )
+
+        except (ValueError, TypeError, OverflowError):
             return None
 
-
-    
-    def _raise_for_error(            #this function is used to receive response and check weather it is success or failure
+    def _raise_for_error(  #this function is used to receive response and check weather it is success or failure
         self,
         response: requests.Response,
         method: str,
@@ -289,7 +452,10 @@ class FastShipClient:
         if isinstance(raw_message, str) and raw_message:
             message = raw_message
         else:
-            message = f"HTTP {status}: {response.reason or 'Request failed'}"
+            message = (
+                f"HTTP {status}: "
+                f"{response.reason or 'Request failed'}"
+            )
 
         # 400: Invalid request
         if status == 400:
@@ -301,6 +467,7 @@ class FastShipClient:
 
         # 404: Shipment not found
         if status == 404:
+
             parts = endpoint.strip("/").split("/")
 
             if len(parts) >= 2 and parts[0] == "shipments":
@@ -312,28 +479,40 @@ class FastShipClient:
 
         # 409: Conflict
         if status == 409:
-            if method.upper() == "DELETE" and code == "ALREADY_PICKED_UP":
+
+            if (
+                method.upper() == "DELETE"
+                and code == "ALREADY_PICKED_UP"
+            ):
                 raise CancellationNotAllowed(message)
 
             if method.upper() == "DELETE" and not code:
+
                 fallback = (
                     "Shipment cancellation is not allowed"
                     if not raw_message
                     else message
                 )
+
                 raise CancellationNotAllowed(fallback)
 
             raise ConflictError(message)
 
         # 422: Validation failure
         if status == 422:
+
             fields = error.get("fields", {})
 
             field_errors: dict[str, str] = {}
 
             if isinstance(fields, dict):
+
                 for field, detail in fields.items():
-                    if isinstance(field, str) and isinstance(detail, str):
+
+                    if (
+                        isinstance(field, str)
+                        and isinstance(detail, str)
+                    ):
                         field_errors[field] = detail
 
             raise ValidationFailed(
@@ -343,6 +522,7 @@ class FastShipClient:
 
         # 429: Rate limiting
         if status == 429:
+
             retry_after = self._parse_retry_after(response)
 
             raise RateLimited(
@@ -356,8 +536,6 @@ class FastShipClient:
 
         # Other unsuccessful responses
         raise CourierError(message)
-
-
 
     def _response_data(
         self,
@@ -380,11 +558,7 @@ class FastShipClient:
 
         return data
 
-
-        
-
     def close(self) -> None:
         """Release network resources owned by the session."""
 
         self.session.close()
-
