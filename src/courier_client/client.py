@@ -1,6 +1,8 @@
 import requests
 import os
 
+from courier_client.models import Shipment,ShipmentRequest
+
 DEFAULT_BASE_URL = "https://api.fastship.example/v1"
 
 class FastShipClient:
@@ -54,16 +56,49 @@ class FastShipClient:
         self,
         method: str,
         endpoint: str,
+        json: dict[str,str|int] | None = None,
+        headers: dict[str, str] | None = None,
         ) -> requests.Response:
-        """Send a request using the configured session and timeout."""
+        """Send a request using the configured session"""
 
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
         return self.session.request(
             method=method,
             url=url,
+            json=json,
+            headers=headers,
             timeout=self.timeout,
         )
+
+    def create_shipment(      #Book a shipment throught the FastShip API
+            self,
+            request: ShipmentRequest,
+            idempotency_key: str,
+    ) -> Shipment:
+        if not idempotency_key.strip():
+            raise ValueError("Idempotency key is Required")
+
+        response = self._request(
+            method = "Post",
+            endpoint= "/shipments",
+            json = request.to_dict(),
+            headers={
+                "Idempotency-Key": idempotency_key,
+            },
+        )
+
+        response.raise_for_status()
+
+        if response.status_code != 201:
+            raise ValueError(
+                f"Expected status 201, got {response.status_code}"
+            )
+
+        data = response.json()
+
+        return Shipment.from_dict(data)
+        
 
     def close(self) -> None:
         """Release network resources owned by the session."""

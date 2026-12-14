@@ -4,6 +4,13 @@
 import pytest
 import responses
 
+from datetime import date
+from decimal import Decimal
+
+import requests
+
+from courier_client import Shipment, ShipmentRequest
+
 from courier_client import FastShipClient
 
 
@@ -157,3 +164,158 @@ def test_authenticated_request() -> None:
     assert len(responses.calls) == 1
 
     client.close()
+
+
+
+def make_shipment_request() -> ShipmentRequest:
+    """Create sample shipment data for tests."""
+
+    return ShipmentRequest(
+        order_id="ORD-1001",
+        consignee="Asha",
+        phone="9876543210",
+        pincode="600001",
+        weight_g=750,
+        cod_amount=Decimal("499.00"),
+    )
+
+
+def test_shipment_serialization() -> None:
+    request = make_shipment_request()
+
+    data = request.to_dict()
+
+    assert data == {
+        "order_id": "ORD-1001",
+        "consignee": "Asha",
+        "phone": "9876543210",
+        "pincode": "600001",
+        "weight_g": 750,
+        "cod_amount": "499.00",
+    }
+
+
+def test_shipment_deserialization() -> None:
+    shipment = Shipment.from_dict(
+        {
+            "awb": "FS123456789",
+            "status": "CREATED",
+            "eta": "2026-11-26",
+        }
+    )
+
+    assert shipment.awb == "FS123456789"
+    assert shipment.status == "CREATED"
+    assert shipment.eta == date(2026, 11, 26)
+
+
+@responses.activate
+def test_create_shipment_success() -> None:
+    request = make_shipment_request()
+
+    responses.post(
+        "https://api.fastship.example/v1/shipments",
+        json={
+            "awb": "FS123456789",
+            "status": "CREATED",
+            "eta": "2026-11-26",
+        },
+        status=201,
+        match=[
+            responses.matchers.json_params_matcher(
+                request.to_dict()
+            ),
+            responses.matchers.header_matcher(
+                {
+                    "Authorization": "Bearer test-token",
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": "ORD-1001-v1",
+                }
+            ),
+        ],
+    )
+
+    client = FastShipClient(token="test-token")
+
+    try:
+        shipment = client.create_shipment(
+            request,
+            "ORD-1001-v1",
+        )
+
+        assert isinstance(shipment, Shipment)
+        assert shipment.awb == "FS123456789"
+        assert shipment.status == "CREATED"
+        assert shipment.eta == date(2026, 11, 26)
+        assert len(responses.calls) == 1
+
+    finally:
+        client.close()
+
+
+def test_empty_idempotency_key() -> None:
+    client = FastShipClient(token="test-token")
+
+    try:
+        with pytest.raises(
+            ValueError,
+            match="Idempotency key is Required",
+        ):
+            client.create_shipment(
+                make_shipment_request(),
+                "",
+            )
+
+    finally:
+        client.close()
+
+
+@responses.activate
+def test_create_shipment_unexpected_status() -> None:
+    responses.post(
+        "https://api.fastship.example/v1/shipments",
+        status=200,
+        json={},
+    )
+
+    client = FastShipClient(token="test-token")
+
+    try:
+        with pytest.raises(
+            ValueError,
+            match="Expected status 201",
+        ):
+            client.create_shipment(
+                make_shipment_request(),
+                "ORD-1001-v1",
+            )
+
+    finally:
+        client.close()
+
+
+@responses.activate
+def test_create_shipment_bad_request() -> None:
+    responses.post(
+        "https://api.fastship.example/v1/shipments",
+        status=400,
+        json={
+            "error": {
+                "code": "BAD_REQUEST",
+                "message": "Invalid shipment data",
+            }
+        },
+    )
+
+    client = FastShipClient(token="test-token")
+
+    try:
+        with pytest.raises(requests.HTTPError):
+            client.create_shipment(
+                make_shipment_request(),
+                "ORD-1001-v1",
+            )
+
+    finally:
+        client.close()
+
