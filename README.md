@@ -846,3 +846,5 @@ Through this milestone, we learned how to expose a reusable Python client librar
 Operations teams benefit from simple command-line tools that provide meaningful output, predictable exit codes and safe diagnostic logs for troubleshooting.
 
 All automated tests and offline CLI demonstrations use mocked HTTP responses.
+
+##M10: Implementation of Testing Functionality
