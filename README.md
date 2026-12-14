@@ -438,3 +438,129 @@ python -m mypy src
 The error-handling demonstrations use mocked responses and do not require a real courier API.
 
 Numeric Retry-After values are stored in seconds. Automatic retries and exponential backoff will be implemented in M07.
+
+
+## M07: Timeouts and Retries with Exponential Backoff
+
+### Objective
+
+Implement a resilient HTTP retry mechanism that automatically recovers from temporary network failures and retryable HTTP errors while preventing unsafe duplicate requests.
+
+### Concepts Covered
+
+- HTTP retries
+- Connection and read timeouts
+- Exponential backoff
+- Random jitter
+- Idempotent HTTP operations
+- Idempotency-Key header
+- Retry-After header
+- Dependency injection
+- Callable functions
+- Immutable dataclasses
+- Exception propagation
+- Parameterized testing
+- Pytest fixtures
+
+### Implementation
+
+- Created retry.py containing the RetryPolicy dataclass.
+- Implemented a maximum of three request attempts.
+- Implemented exponential backoff with delays of 0.5 and 1.0 seconds.
+- Added random positive jitter of up to 20%.
+- Implemented retry eligibility based on HTTP methods and status codes.
+- Allowed POST retries only when a non-empty Idempotency-Key is present.
+- Implemented Retry-After header handling.
+- Injected the sleep function to support fast offline testing.
+- Integrated the retry loop into FastShipClient._request().
+- Reused the centralized M06 exception handling after retry exhaustion.
+- Added retry-related automated tests and updated previous error tests.
+
+### Retry Policy
+
+| Parameter | Value |
+|---|---|
+| Maximum attempts | 3 |
+| Maximum retries | 2 |
+| Base delay | 0.5 seconds |
+| Backoff multiplier | 2 |
+| Maximum jitter | 20% |
+| Retryable HTTP status codes | 429, 502, 503, 504 |
+| Retryable network failures | Timeout, ConnectionError |
+
+HTTP 500 is mapped to ServerError but is not retried under the explicit M07 retry requirements.
+
+### HTTP Method Rules
+
+| Method | Retry Allowed |
+|---|---|
+| GET | Yes |
+| PUT | Yes |
+| DELETE | Yes |
+| POST with Idempotency-Key | Yes |
+| POST without Idempotency-Key | No |
+
+### Execution Flow
+
+1. The application calls a public shipment method.
+2. The method invokes the common _request() method.
+3. The retry policy determines whether the HTTP method can be retried.
+4. The authenticated session sends an HTTP request.
+5. Temporary failures are checked against the retry policy.
+6. The client calculates the exponential backoff delay and jitter.
+7. The Retry-After header is respected when available.
+8. The injected sleep function applies or simulates the waiting period.
+9. The client repeats eligible requests until success or attempt exhaustion.
+10. Final failures are translated into M06 custom exceptions.
+
+### Run Example
+
+```bash
+export FASTSHIP_TOKEN="demo-token-123"
+export FASTSHIP_BASE_URL="https://api.fastship.example/v1"
+
+python examples/retry_shipment.py
+```
+
+### Expected Output
+
+```text
+attempt 1 GET /shipments/FS123456789 -> 503
+waiting 0.50s before retry
+Simulated sleep: 0.50s
+attempt 2 GET /shipments/FS123456789 -> 503
+waiting 1.00s before retry
+Simulated sleep: 1.00s
+attempt 3 GET /shipments/FS123456789 -> 200
+
+Shipment tracked successfully!
+AWB: FS123456789
+Status: IN_TRANSIT
+Latest event: Arrived at Bengaluru Hub
+Total HTTP attempts: 3
+```
+
+### Run Unit Tests
+
+```bash
+python -m pytest tests/test_retry.py -v
+python -m pytest -v
+```
+
+### Quality Checks
+
+```bash
+python -m ruff check .
+python -m black --check .
+python -m mypy src
+```
+
+### Learning Outcomes
+
+Through this milestone, we learned how to build a resilient API client using controlled retries, exponential backoff, jitter and idempotency. We also learned how dependency injection makes timing-related functionality easier to test without real delays.
+
+### Industry Practice Learned
+
+Retries with exponential backoff and jitter prevent temporarily overloaded services from receiving repeated bursts of requests. Idempotency determines which operations can be safely repeated.
+
+All demonstrations and automated tests use mocked HTTP responses without requiring an actual courier API.
