@@ -3,6 +3,13 @@ import os
 
 from courier_client.models import Shipment,ShipmentRequest
 
+from courier_client.errors import ShipmentNotFound
+from courier_client.models import (
+    Shipment,
+    ShipmentRequest,
+    Tracking,
+)
+
 DEFAULT_BASE_URL = "https://api.fastship.example/v1"
 
 class FastShipClient:
@@ -24,7 +31,7 @@ class FastShipClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-        self.session = requests.Session()
+        self.session = requests.Session()      # This session helps reuse network connections and common configurations.
 
         self.session.headers.update({
             "Authorization" : f"Bearer {token}",
@@ -33,7 +40,7 @@ class FastShipClient:
         })
 
     @classmethod
-    def from_env(cls) -> "FastShipClient":
+    def from_env(cls) -> "FastShipClient":           #This is used to create authenticated client , this class retrieves the base url and calls the constructor
         """Create a client using environment variables."""
 
         base_url = os.getenv(
@@ -98,6 +105,39 @@ class FastShipClient:
         data = response.json()
 
         return Shipment.from_dict(data)
+
+
+    
+    def track(self, awb: str) -> Tracking:
+        """Retrieve tracking information for a shipment."""
+
+        # Step 1: Send the GET request
+        response = self._request(
+            method="GET",
+            endpoint=f"/shipments/{awb}",
+        )
+
+        # Step 2: Handle an unknown shipment
+        if response.status_code == 404:
+            raise ShipmentNotFound(
+                f"AWB {awb} not found"
+            )
+
+        # Step 3: Handle other HTTP errors
+        response.raise_for_status()
+
+        # Step 4: Verify expected success status
+        if response.status_code != 200:
+            raise ValueError(
+                f"Expected status 200, got {response.status_code}"
+            )
+
+        # Step 5: Deserialize the JSON response
+        data = response.json()
+
+        # Step 6: Convert dictionary into Tracking object
+        return Tracking.from_dict(data)
+
         
 
     def close(self) -> None:
