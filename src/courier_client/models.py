@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
-from datetime import date
+from datetime import date, datetime
+from typing import Any
 
 @dataclass
 class ShipmentRequest:    #creating shipment request model, send by the user
@@ -35,4 +36,64 @@ class Shipment:          #creating a shipment response model, returned to user
             status = data["status"],
             eta = date.fromisoformat(data["eta"])     #fromisoformat -> the data returned by api is string, so we convert it into python date object
         )
+
+
+@dataclass
+class TrackingEvent:         #Represents one event in shipping journey
+    ts: datetime
+    location: str
+    note: str
+
+    @classmethod
+    def from_dict(cls, data: dict[str, str]) -> "TrackingEvent":
+        """Convert an event dictionary into a TrackingEvent."""
+
+        return cls(
+            ts=datetime.fromisoformat(data["ts"]),
+            location=data["location"],
+            note=data["note"],
+        )
+
+
+@dataclass
+class Tracking:
+    """Represents the complete tracking information."""
+
+    awb: str
+    status: str
+    events: list[TrackingEvent]
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+    ) -> "Tracking":
+        """Convert an API response into a Tracking object."""
+
+        events: list[TrackingEvent] = []
+
+        for event_data in data["events"]:
+            event = TrackingEvent.from_dict(event_data)
+            events.append(event)
+
+        return cls(
+            awb=data["awb"],
+            status=data["status"],
+            events=events,
+        )
+
+    @property
+    def last_event(self) -> str:
+        """Return the latest tracking event."""
+
+        if not self.events:
+            return "No tracking events available"
+
+        latest = max(
+            self.events,
+            key=lambda event: event.ts,
+        )
+
+        return f"{latest.note} at {latest.location}"
+
     
