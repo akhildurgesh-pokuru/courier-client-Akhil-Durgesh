@@ -3,6 +3,8 @@ from decimal import Decimal
 from datetime import date, datetime
 from typing import Any
 
+
+#data classes provides automatic __init__, get set methods
 @dataclass
 class ShipmentRequest:    #creating shipment request model, send by the user
     order_id : str

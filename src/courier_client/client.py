@@ -97,6 +97,7 @@ class FastShipClient:
             DEFAULT_BASE_URL,
         )
 
+        # here cls represents the fastshipclient -> cls() or fastshipclient()
         return cls(
             base_url=base_url,
             retry_policy=retry_policy,
@@ -160,6 +161,7 @@ class FastShipClient:
             started_at = time.perf_counter()
 
             try:
+                #this is where we initiate http communication
                 response = self.session.request(
                     method=method,
                     url=url,
