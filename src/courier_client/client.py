@@ -142,6 +142,7 @@ class FastShipClient:
         effective_headers["X-Request-ID"] = request_id
 
         # M07: Check whether the HTTP method allows retries
+        # If this GET request fails, am I allowed to send it again?
         method_allows_retry = self.retry_policy.can_retry_method(
             method,
             dict(effective_headers),
@@ -173,6 +174,7 @@ class FastShipClient:
 
             except requests.exceptions.Timeout as error:
 
+                # first we log the failure
                 self._log_request(
                     method=method,
                     endpoint=endpoint,
@@ -182,16 +184,25 @@ class FastShipClient:
                     attempt=attempt,
                 )
 
+
+                # Since this is attempt 1, can_retry is True.
+
+                # The _wait_before_retry() method calculates a delay using retry.py and
+                #  waits approximately 0.5 seconds plus jitter.
+                # continue goes to the next iteration
                 if can_retry:
                     self._wait_before_retry(attempt)
                     continue
 
+                # if after thirdreqiest attempt fails itraises below error
                 raise UpstreamTimeout(
                     "Courier request timed out"
                 ) from error
 
+             # if suppose connect is unsuccessful it raises below exception
             except requests.exceptions.ConnectionError as error:
 
+                # creatig the logging response
                 self._log_request(
                     method=method,
                     endpoint=endpoint,
@@ -235,6 +246,8 @@ class FastShipClient:
             )
 
             # M07: Retry eligible HTTP failures
+            # checking weather status code is retryable as we are in connection error exception
+            # it takes 2 conditions: Are more attempts allowed and Is this particular HTTP status code retryable
             if (
                 can_retry
                 and self.retry_policy.is_retryable_status(
@@ -242,12 +255,15 @@ class FastShipClient:
                 )
             ):
 
+                #Some servers provide a response header telling the client how long to wait
                 retry_after = self._parse_retry_after(
                     response
                 )
 
                 response.close()
 
+
+                # then we send the requestt again
                 self._wait_before_retry(
                     attempt=attempt,
                     retry_after=retry_after,
@@ -256,6 +272,7 @@ class FastShipClient:
                 continue
 
             # Centralized HTTP error handling
+            # This method checks the received HTTP status and raises the appropriate exception
             self._raise_for_error(
                 response=response,
                 method=method,
