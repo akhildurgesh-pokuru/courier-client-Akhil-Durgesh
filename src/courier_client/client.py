@@ -76,6 +76,7 @@ class FastShipClient:
 
         self.session = requests.Session()  # This session helps reuse network connections and common configurations.
 
+        # storing toekns in session authentication headers
         self.session.headers.update(
             {
                 "Authorization": f"Bearer {token}",
@@ -673,6 +674,7 @@ class FastShipClient:
             for item in items:
 
                 try:
+                    # converts dictionary into shipment object
                     shipment = Shipment.from_dict(item)
 
                 except (

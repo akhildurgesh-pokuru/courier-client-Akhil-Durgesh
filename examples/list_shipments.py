@@ -33,6 +33,7 @@ def setup_mock_server() -> None:
             ],
             "next_page": 2,
         },
+        #it checks weather outgoing http requests contains the expected query parameters
         match=[
             responses.matchers.query_param_matcher(
                 {

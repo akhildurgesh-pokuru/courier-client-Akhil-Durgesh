@@ -31,7 +31,7 @@ class Shipment:          #creating a shipment response model, returned to user
     status : str
     eta : date
 
-    @classmethod
+    @classmethod     # binds a method to the class itself rather than to a specific object instance
     def from_dict(cls, data : dict[str,str]) -> "Shipment":    #this method converts dictionary to python object
         return cls(
             awb = data["awb"],
